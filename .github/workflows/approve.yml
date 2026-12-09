@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   approve:
-    if: github.event.label.name == 'approve'
+    if: startsWith(github.event.label.name, '승인')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,5 +26,8 @@ jobs:
         run: python approve.py
         env:
           ISSUE_NUMBER: ${{ github.event.issue.number }}
+          LABEL: ${{ github.event.label.name }}
           DISCORD_APPROVED_WEBHOOK_URL: ${{ secrets.DISCORD_APPROVED_WEBHOOK_URL }}
+          DISCORD_APPROVED_WEBHOOK_URL_2: ${{ secrets.DISCORD_APPROVED_WEBHOOK_URL_2 }}
+          DISCORD_APPROVED_WEBHOOK_URL_3: ${{ secrets.DISCORD_APPROVED_WEBHOOK_URL_3 }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

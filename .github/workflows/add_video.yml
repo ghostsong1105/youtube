@@ -6,6 +6,14 @@ on:
       url:
         description: "유튜브 영상 URL (여러 개면 공백이나 줄바꿈으로 구분)"
         required: true
+      channel:
+        description: "게시할 채널 (추천 라벨로 표시됨, 이후 승인 라벨만 붙이면 됨)"
+        type: choice
+        default: "기타유튜브"
+        options:
+          - "기타유튜브"
+          - "스피드런"
+          - "외관"
 
 permissions:
   contents: write
@@ -29,6 +37,7 @@ jobs:
         run: python add_video.py
         env:
           VIDEO_URL: ${{ inputs.url }}
+          ROUTE: ${{ inputs.channel }}
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
           DISCORD_REVIEW_WEBHOOK_URL: ${{ secrets.DISCORD_REVIEW_WEBHOOK_URL }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

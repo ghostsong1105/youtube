@@ -27,6 +27,9 @@ jobs:
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           DISCORD_FORUM_WEBHOOK_URL: ${{ secrets.DISCORD_FORUM_WEBHOOK_URL }}
+          DISCORD_APPROVED_WEBHOOK_URL: ${{ secrets.DISCORD_APPROVED_WEBHOOK_URL }}
+          DISCORD_APPROVED_WEBHOOK_URL_2: ${{ secrets.DISCORD_APPROVED_WEBHOOK_URL_2 }}
+          DISCORD_APPROVED_WEBHOOK_URL_3: ${{ secrets.DISCORD_APPROVED_WEBHOOK_URL_3 }}
 
       - name: Save seen.json
         run: |
