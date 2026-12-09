@@ -2,7 +2,8 @@
 """키워드로 유튜브 새 영상을 검색해, 승인 대기용 '후보' GitHub 이슈를 만든다.
 
 - YouTube Data API v3 search (호출 1회 = 100 유닛, 하루 기본 한도 10,000)
-- 이미 자동 게시되는 채널은 후보에서 제외
+- 검색어에 따라 '추천 라벨'(어느 채널에 올리면 좋을지)을 이슈에 표시
+- channels.py 에 있는 채널(이미 자동 게시되는 채널)은 후보에서 제외
 - 이미 이슈로 만든 영상은 candidates.json 에 기록해 중복 방지
 """
 import html
@@ -14,16 +15,31 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-KEYWORDS = ["연운", "동맹전", "연운 허수", "연운 DPS", "where winds meet speedrun", "연운 스피드런", "where winds meet dps", "#where winds meet outfit", "#wwmface"]   # 검색어 (수정 가능)
+from channels import CHANNELS
+
+KEYWORDS = [   # 검색어 (수정 가능) - 개수 x 하루 실행 횟수 x 100 이 하루 할당량(기본 10,000)을 넘지 않게
+    "연운", "동맹전", "연운 허수", "연운 DPS",
+    "where winds meet speedrun", "연운 스피드런", "where winds meet dps",
+    "#where winds meet outfit", "#wwmface",
+]
+
+# 검색어 -> 추천 채널(승인 라벨). 여기 없는 검색어는 DEFAULT_ROUTE 로 추천.
+DEFAULT_ROUTE = "승인-기타유튜브"
+KEYWORD_ROUTES = {
+    "연운 허수": "승인-스피드런",
+    "연운 DPS": "승인-스피드런",
+    "where winds meet dps": "승인-스피드런",
+    "where winds meet speedrun": "승인-스피드런",
+    "연운 스피드런": "승인-스피드런",
+    "#where winds meet outfit": "승인-외관",
+    "#wwmface": "승인-외관",
+}
+
 LOOKBACK_DAYS = 30       # 업로드된 지 이 기간(일) 이내 영상만 후보로
 MAX_RESULTS = 10         # 키워드당 최대 결과 수 (최대 50)
 
-# RSS로 이미 자동 게시되는 채널은 후보에서 제외
-EXCLUDE_CHANNEL_IDS = {
-    "UCbxIxKqO3T_PkhZgFLsxVCg",
-    "UCxgLmjOYux1dfiuC_2czDcw",
-    "UCYlTdLiS-sQ0R-4RAJ0Icwg",
-}
+# 이미 자동 게시되는 채널은 후보에서 제외 (channels.py 기준)
+EXCLUDE_CHANNEL_IDS = {c["id"] for c in CHANNELS}
 
 STATE_FILE = Path(__file__).with_name("candidates.json")
 UA = "Mozilla/5.0 (yt-discord-notifier)"
@@ -32,7 +48,16 @@ GH_TOKEN = os.environ.get("GITHUB_TOKEN", "")
 REPO = os.environ.get("GITHUB_REPOSITORY", "")
 REVIEW_WEBHOOK = os.environ.get("DISCORD_REVIEW_WEBHOOK_URL", "")  # 선택: 비공개 알림 채널
 
-LABELS = {"candidate": "fbca04", "approve": "0e8a16", "posted": "6f42c1"}
+LABELS = {
+    "candidate": ("fbca04", "승인 대기 중인 후보 영상"),
+    "승인": ("0e8a16", "승인 -> 추천 라벨의 채널에 게시"),
+    "승인-기타유튜브": ("0e8a16", "승인 -> 기타-유튜브-영상 채널에 게시"),
+    "승인-스피드런": ("1d76db", "승인 -> 스피드런-dps-영상 채널에 게시"),
+    "승인-외관": ("a2eeef", "승인 -> 외관-커스텀-영상 채널에 게시"),
+    "추천-기타유튜브": ("e4e669", "추천 채널: 기타-유튜브-영상"),
+    "추천-스피드런": ("e4e669", "추천 채널: 스피드런-dps-영상"),
+    "추천-외관": ("e4e669", "추천 채널: 외관-커스텀-영상"),
+}
 
 
 def request(url, data=None, headers=None, method=None):
@@ -61,11 +86,14 @@ def gh(method, path, payload=None):
 
 
 def ensure_labels():
-    for name, color in LABELS.items():
+    for name, (color, desc) in LABELS.items():
         try:
-            gh("POST", "/labels", {"name": name, "color": color})
+            gh("POST", "/labels", {"name": name, "color": color, "description": desc})
         except RuntimeError:
-            pass  # 이미 존재
+            try:  # 이미 있으면 색/설명만 갱신
+                gh("PATCH", f"/labels/{urllib.parse.quote(name)}", {"color": color, "description": desc})
+            except RuntimeError:
+                pass
 
 
 def yt_search(keyword):
@@ -83,9 +111,18 @@ def yt_search(keyword):
             "channel_id": sn["channelId"],
             "channel": html.unescape(sn["channelTitle"]),
             "published": sn["publishedAt"],
-            "keyword": keyword,
         })
     return results
+
+
+def recommend(keywords):
+    """걸린 검색어들로 추천 라벨 목록을 만든다. 구체적인 추천이 있으면 기본 추천은 뺀다."""
+    routes = []
+    for k in keywords:
+        r = KEYWORD_ROUTES.get(k)
+        if r and r not in routes:
+            routes.append(r)
+    return routes or [DEFAULT_ROUTE]
 
 
 def load_state():
@@ -99,45 +136,60 @@ def main():
     ensure_labels()
     seen_list = load_state()
     seen = set(seen_list)
-    created = 0
 
+    # 1) 모든 키워드 검색 결과를 영상 단위로 모은다 (한 영상이 여러 키워드에 걸릴 수 있음)
+    found = {}
     for kw in KEYWORDS:
         try:
             results = yt_search(kw)
         except Exception as e:
             print(f"[검색 실패: {kw}] {e}")
             continue
-
-        for v in reversed(results):  # 오래된 것부터
+        for v in results:
             if v["id"] in seen or v["channel_id"] in EXCLUDE_CHANNEL_IDS:
                 continue
-            link = f"https://www.youtube.com/watch?v={v['id']}"
-            body = (
-                f"<!-- video:{v['id']} -->\n{link}\n\n"
-                f"- 채널: {v['channel']}\n"
-                f"- 업로드: {v['published']}\n"
-                f"- 검색어: {v['keyword']}\n\n"
-                "연운 관련 영상이 맞으면 `approve` 라벨을 붙이세요. 승인 채널에 바로 게시됩니다.\n"
-                "아니면 이슈를 그냥 닫으면 됩니다. (다시 후보로 올라오지 않아요)\n"
-            )
-            try:
-                issue = gh("POST", "/issues", {"title": f"[후보] {v['title']}"[:250],
-                                                "body": body, "labels": ["candidate"]})
-            except Exception as e:
-                print(f"[이슈 생성 실패] {v['title']}: {e}")
-                continue
-            seen.add(v["id"])
-            seen_list.append(v["id"])
-            created += 1
-            print(f"[후보] {v['title']} -> {issue['html_url']}")
+            if v["id"] in found:
+                found[v["id"]]["keywords"].append(kw)
+            else:
+                v["keywords"] = [kw]
+                found[v["id"]] = v
 
-            if REVIEW_WEBHOOK:
-                try:
-                    request(REVIEW_WEBHOOK,
-                            data=json.dumps({"content": f"🔎 새 후보: {v['title']}\n{link}\n승인하러 가기: {issue['html_url']}"}).encode(),
-                            headers={"Content-Type": "application/json"}, method="POST")
-                except Exception as e:
-                    print(f"[비공개 채널 알림 실패] {e}")
+    # 2) 오래된 것부터 후보 이슈 생성
+    created = 0
+    for v in sorted(found.values(), key=lambda x: x["published"]):
+        routes = recommend(v["keywords"])
+        rec_text = " / ".join(f"`{r}`" for r in routes)
+        link = f"https://www.youtube.com/watch?v={v['id']}"
+        body = (
+            f"<!-- video:{v['id']} -->\n{link}\n\n"
+            f"- 채널: {v['channel']}\n"
+            f"- 업로드: {v['published']}\n"
+            f"- 검색어: {', '.join(v['keywords'])}\n"
+            f"- 추천: {rec_text}\n\n"
+            "연운 관련 영상이 맞으면 라벨을 붙이세요.\n"
+            "- `승인` : 추천 채널에 그대로 게시\n"
+            "- `승인-기타유튜브` / `승인-스피드런` / `승인-외관` : 채널을 직접 선택해 게시\n\n"
+            "아니면 이슈를 그냥 닫으면 됩니다. (다시 후보로 올라오지 않아요)\n"
+        )
+        labels = ["candidate"] + ["추천-" + r.split("-", 1)[1] for r in routes]
+        try:
+            issue = gh("POST", "/issues", {"title": f"[후보] {v['title']}"[:250],
+                                            "body": body, "labels": labels})
+        except Exception as e:
+            print(f"[이슈 생성 실패] {v['title']}: {e}")
+            continue
+        seen.add(v["id"])
+        seen_list.append(v["id"])
+        created += 1
+        print(f"[후보] {v['title']} (추천: {', '.join(routes)}) -> {issue['html_url']}")
+
+        if REVIEW_WEBHOOK:
+            try:
+                request(REVIEW_WEBHOOK,
+                        data=json.dumps({"content": f"🔎 새 후보: {v['title']}\n{link}\n추천: {rec_text}\n승인하러 가기: {issue['html_url']}"}).encode(),
+                        headers={"Content-Type": "application/json"}, method="POST")
+            except Exception as e:
+                print(f"[비공개 채널 알림 실패] {e}")
 
     STATE_FILE.write_text(json.dumps(seen_list[-2000:], indent=1))
     print(f"완료: 새 후보 {created}개")
