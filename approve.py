@@ -11,6 +11,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from servers import decorate, server_from_labels
+
 UA = "Mozilla/5.0 (yt-discord-notifier)"
 GH_TOKEN = os.environ.get("GITHUB_TOKEN", "")
 REPO = os.environ.get("GITHUB_REPOSITORY", "")
@@ -47,20 +49,20 @@ def gh(method, path, payload=None):
     )
 
 
-def send(webhook, link, title):
-    """게시 후 채널 종류(텍스트/포럼)를 반환."""
+def send(webhook, link, title, server=None):
+    """게시 후 채널 종류(텍스트/포럼)를 반환. server(GL/CN)가 있으면 이름/태그를 입힌다."""
     headers = {"Content-Type": "application/json"}
     try:
         # 일반 텍스트 채널이면 이대로 전송됨
-        request(webhook, data=json.dumps({"content": f"📺 새 영상\n{link}"}).encode(),
-                headers=headers, method="POST")
+        payload = decorate({"content": f"📺 새 영상\n{link}"}, server)
+        request(webhook, data=json.dumps(payload).encode(), headers=headers, method="POST")
         return "텍스트"
     except RuntimeError as e:
         if "thread_name" not in str(e):
             raise
     # 포럼 채널이면 영상 제목으로 새 게시글(스레드) 생성
-    request(webhook, data=json.dumps({"content": link, "thread_name": title[:100]}).encode(),
-            headers=headers, method="POST")
+    payload = decorate({"content": link, "thread_name": title[:100]}, server)
+    request(webhook, data=json.dumps(payload).encode(), headers=headers, method="POST")
     return "포럼"
 
 
@@ -78,6 +80,7 @@ def main():
     if not m:
         print("영상 ID를 찾지 못함")
         return
+    server = server_from_labels(names)   # GL / CN / None
     link = f"https://www.youtube.com/watch?v={m.group(1)}"
     title = re.sub(r"^\[후보\]\s*", "", issue["title"])
 
@@ -108,7 +111,7 @@ def main():
             failed = True
             continue
         try:
-            kind = send(webhook, link, title)
+            kind = send(webhook, link, title, server)
         except RuntimeError as e:
             gh("POST", f"/issues/{n}/comments", {"body": f"❌ 디스코드 전송 실패 ({t}): {e}"})
             failed = True
@@ -117,7 +120,7 @@ def main():
         done.append(f"`{t}`({kind})")
 
     if done:
-        gh("POST", f"/issues/{n}/comments", {"body": f"✅ {', '.join(done)} 채널에 게시했습니다."})
+        gh("POST", f"/issues/{n}/comments", {"body": f"✅ {', '.join(done)} 채널에 게시했습니다." + (f" (서버 표시: {server})" if server else "")})
         if not failed:
             gh("PATCH", f"/issues/{n}", {"state": "closed", "state_reason": "completed"})
         print(f"게시 완료: {title}")

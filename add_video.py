@@ -9,6 +9,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from servers import SERVER_TAGS, guess_server
+
 STATE_FILE = Path(__file__).with_name("candidates.json")
 UA = "Mozilla/5.0 (yt-discord-notifier)"
 API_KEY = os.environ.get("YOUTUBE_API_KEY", "")
@@ -17,6 +19,7 @@ REPO = os.environ.get("GITHUB_REPOSITORY", "")
 REVIEW_WEBHOOK = os.environ.get("DISCORD_REVIEW_WEBHOOK_URL", "")
 ROUTE = os.environ.get("ROUTE", "").strip()   # 기타유튜브 / 스피드런 / 외관 (선택)
 VALID_ROUTES = {"기타유튜브", "스피드런", "외관"}
+SERVER = os.environ.get("SERVER", "자동").strip()   # 자동 / GL / CN / 없음
 LABELS = {
     "candidate": ("fbca04", "승인 대기 중인 후보 영상"),
     "승인": ("0e8a16", "승인 -> 추천 라벨의 채널에 게시"),
@@ -26,6 +29,8 @@ LABELS = {
     "추천-기타유튜브": ("e4e669", "추천 채널: 기타-유튜브-영상"),
     "추천-스피드런": ("e4e669", "추천 채널: 스피드런-dps-영상"),
     "추천-외관": ("e4e669", "추천 채널: 외관-커스텀-영상"),
+    "서버-GL": ("5319e7", "게시할 때 [GL] 태그 + 봇 이름 '연운 GL'"),
+    "서버-CN": ("b60205", "게시할 때 [CN] 태그 + 봇 이름 '연운 CN'"),
 }
 
 
@@ -99,17 +104,27 @@ def main():
         sn = items[0]["snippet"]
         title = html.unescape(sn["title"])
         link = f"https://www.youtube.com/watch?v={vid}"
+        channel_name = html.unescape(sn["channelTitle"])
+        if SERVER == "자동":
+            server = guess_server(f"{title} {channel_name}")
+        else:
+            server = SERVER if SERVER in SERVER_TAGS else None
+        server_text = (f"{server}" + (" (자동 추정)" if SERVER == "자동" else "")) if server else "미지정"
         labels = ["candidate"] + ([f"추천-{ROUTE}"] if ROUTE in VALID_ROUTES else [])
+        if server:
+            labels.append(SERVER_TAGS[server]["label"])
         rec_text = f"`승인-{ROUTE}`" if ROUTE in VALID_ROUTES else "없음 (채널을 직접 선택하세요)"
         body = (
             f"<!-- video:{vid} -->\n{link}\n\n"
             f"- 채널: {html.unescape(sn['channelTitle'])}\n"
             f"- 업로드: {sn['publishedAt']}\n"
             f"- 등록: 수동\n"
-            f"- 추천: {rec_text}\n\n"
+            f"- 추천: {rec_text}\n"
+            f"- 서버: {server_text}\n\n"
             "연운 관련 영상이 맞으면 라벨을 붙이세요.\n"
             "- `승인` : 추천 채널에 그대로 게시\n"
             "- `승인-기타유튜브` / `승인-스피드런` / `승인-외관` : 채널을 직접 선택해 게시\n\n"
+            "서버 표시(`서버-GL` / `서버-CN`)가 틀리면 **승인 전에** 라벨을 바꾸세요.\n\n"
             "아니면 이슈를 그냥 닫으면 됩니다.\n"
         )
         issue = gh("POST", "/issues", {"title": f"[후보] {title}"[:250], "body": body, "labels": labels})
