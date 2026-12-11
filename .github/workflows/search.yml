@@ -2,7 +2,7 @@ name: Search YouTube candidates
 
 on:
   schedule:
-    - cron: "7 */2 * * *"    # 2시간마다 (검색 API 할당량: 키워드 4개 x 12회 x 100 = 하루 4,800)
+    - cron: "7 */3 * * *"    # 3시간마다 (할당량: 키워드 9개 x 8회 x 100 = 하루 7,200)
   workflow_dispatch:
 
 permissions:
